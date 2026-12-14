@@ -36,7 +36,10 @@
           FILE_USER: "/app/data/user.json"
         volumes:
           - "{{ data_volume }}:/app/data"
-        command: [ "java", "-jar", "/app/app.jar" ]
+        command:
+          - java
+          - -jar
+          - /app/app.jar
 
     - name: Check container logs
       ansible.builtin.command:
