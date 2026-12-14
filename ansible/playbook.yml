@@ -33,7 +33,7 @@
         recreate: true
         restart_policy: unless-stopped
         interactive: true
-        tty: tru
+        tty: true
         env:
           LINK_TTL: "180"
           FILE_LINK: "/app/data/link.json"
