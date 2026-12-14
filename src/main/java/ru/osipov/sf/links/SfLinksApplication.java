@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Optional;
-import java.util.Scanner;
 import ru.osipov.sf.links.config.ApplicationConfig;
 import ru.osipov.sf.links.config.JsonConfig;
 import ru.osipov.sf.links.models.User;
@@ -20,7 +19,6 @@ public class SfLinksApplication {
 
   private static final String SHORT_LINK_DOMAIN = "clck.ru";
 
-  private static final Scanner scanner;
   private static final ApplicationConfig applicationConfig;
   private static final JsonConfig jsonConfig;
   private static final AuthService authService;
@@ -28,8 +26,6 @@ public class SfLinksApplication {
   private static User currentUser = null;
 
   static {
-    scanner = new Scanner(System.in);
-
     applicationConfig = new ApplicationConfig();
     jsonConfig = new JsonConfig();
 
@@ -55,7 +51,7 @@ public class SfLinksApplication {
     System.out.println("2. Зарегистрироваться");
     System.out.println("0. Выйти из программы");
     System.out.print("Выбор: ");
-    String ch = scanner.nextLine().trim();
+    String ch = ScannerInUtils.readLine();
 
     switch (ch) {
       case "1" -> doLogin();
@@ -79,7 +75,7 @@ public class SfLinksApplication {
     System.out.println("5. Удалить короткую ссылку");
     System.out.println("0. Выйти из программы");
     System.out.print("Выбор: ");
-    String ch = scanner.nextLine().trim();
+    String ch = ScannerInUtils.readLine();
 
     switch (ch) {
       case "1" -> {

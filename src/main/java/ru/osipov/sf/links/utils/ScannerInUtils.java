@@ -43,4 +43,8 @@ public final class ScannerInUtils {
           throw new ValidateInputException(errorMessage);
         });
   }
+
+  public static String readLine() {
+    return scanner.nextLine().trim();
+  }
 }
