@@ -32,8 +32,8 @@
         state: started
         recreate: true
         restart_policy: unless-stopped
-        stdin_open: true
-        tty: true
+        interactive: true
+        tty: tru
         env:
           LINK_TTL: "180"
           FILE_LINK: "/app/data/link.json"
