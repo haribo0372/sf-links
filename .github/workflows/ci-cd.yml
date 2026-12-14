@@ -62,6 +62,7 @@ jobs:
       - name: ansible-lint
         run: |
           python3 -m pip install --user ansible-lint
+          ansible-galaxy collection install community.docker
           echo "$HOME/.local/bin" >> $GITHUB_PATH
           ansible-lint ansible/playbook.yml
 
@@ -104,7 +105,7 @@ jobs:
   # ================= DOCKER =================
   docker:
     name: Build, scan & push image
-    needs: [security, codeql, build]
+    needs: [ security, codeql, build ]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
@@ -203,7 +204,7 @@ jobs:
   # ================= DEPLOY =================
   deploy:
     name: Deploy via Ansible
-    needs: [docker, e2e]
+    needs: [ docker, e2e ]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
