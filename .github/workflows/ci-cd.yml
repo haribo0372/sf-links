@@ -38,7 +38,7 @@ jobs:
           cache: maven
 
       - name: Trivy SCA (filesystem)
-        uses: aquasecurity/trivy-action@0.28.1
+        uses: aquasecurity/trivy-action@master
         with:
           scan-type: fs
           scan-ref: .
@@ -133,7 +133,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Trivy image scan
-        uses: aquasecurity/trivy-action@0.28.1
+        uses: aquasecurity/trivy-action@master
         with:
           image-ref: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
           format: sarif
