@@ -1,0 +1,54 @@
+---
+- name: Deploy sf-links container
+  hosts: app
+  become: true
+  vars:
+    container_name: sf-links
+    image: "ghcr.io/{{ github_repository_owner }}/sf-links:{{ image_tag }}"
+    data_volume: sf-links-data
+  tasks:
+    - name: Log in to GHCR
+      community.docker.docker_login:
+        registry: ghcr.io
+        username: "{{ ghcr_username }}"
+        password: "{{ ghcr_token }}"
+        reauthorize: true
+
+    - name: Pull image
+      community.docker.docker_image:
+        name: "{{ image }}"
+        source: pull
+        force_source: true
+
+    - name: Ensure data volume exists
+      community.docker.docker_volume:
+        name: "{{ data_volume }}"
+        state: present
+
+    - name: Run container
+      community.docker.docker_container:
+        name: "{{ container_name }}"
+        image: "{{ image }}"
+        state: started
+        recreate: true
+        restart_policy: unless-stopped
+        stdin_open: true
+        tty: true
+        env:
+          LINK_TTL: "180"
+          FILE_LINK: "/app/data/link.json"
+          FILE_USER: "/app/data/user.json"
+        volumes:
+          - "{{ data_volume }}:/app/data"
+        command: ["java", "-jar", "/app/app.jar"]
+
+    - name: Check container logs
+      ansible.builtin.command:
+        cmd: "docker logs {{ container_name }}"
+      register: logs
+      changed_when: false
+
+    - name: Fail if menu not printed
+      ansible.builtin.fail:
+        msg: "Application did not print menu"
+      when: "'ГЛАВНОЕ МЕНЮ' not in logs.stdout"

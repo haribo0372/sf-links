@@ -5,66 +5,233 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
-  workflow_dispatch: # Для ручного "Run workflow" в UI github
+  workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/sf-links
 
 jobs:
-  build:
-    name: Build, test and package
+  # ================= SECURITY =================
+  security:
+    name: Security (SAST + SCA + secrets + IaC)
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Set up JDK 17 (with Maven cache)
+      - name: Gitleaks (secrets)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
 
-      - name: Spotless check
-        run: mvn -B spotless:check
-
-      - name: Build and test
-        run: mvn -B -Pci verify
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+      - name: Trivy SCA (filesystem)
+        uses: aquasecurity/trivy-action@0.28.0
         with:
-          name: app-jar
-          path: target/*.jar
-          if-no-files-found: error
-          retention-days: 7
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-fs.sarif
+          severity: CRITICAL,HIGH
+          exit-code: '0'
 
-      - name: Upload test reports
+      - name: Upload Trivy SCA SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+
+      - name: Hadolint (Dockerfile)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+
+      - name: ansible-lint
+        run: |
+          python3 -m pip install --user ansible-lint
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          ansible-lint ansible/playbook.yml
+
+  codeql:
+    name: CodeQL (SAST)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: java-kotlin
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - run: mvn -B -DskipTests package
+      - uses: github/codeql-action/analyze@v3
+
+  # ================= BUILD & TEST =================
+  build:
+    name: Build, unit & integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - run: mvn -B spotless:check
+      - run: mvn -B -Pci verify
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
           name: test-reports
           path: target/surefire-reports/
           if-no-files-found: ignore
 
-  deploy:
-    name: Deploy (staging simulation)
-    needs: build
-    runs-on: ubuntu-latest
+  # ================= DOCKER =================
+  docker:
+    name: Build, scan & push image
+    needs: [security, codeql, build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.version }}
     steps:
-      - name: Download artifact from build job
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
-          name: app-jar
-          path: ./dist
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+          format: sarif
+          output: trivy-image.sarif
+          severity: CRITICAL,HIGH
+          exit-code: '0'
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
 
-      - name: Show artifact
-        run: ls -la ./dist
+  # ================= E2E =================
+  e2e:
+    name: E2E against published image
+    needs: docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Deploy to staging
+      - name: Pull image
+        run: docker pull ${{ env.IMAGE_NAME }}:${{ needs.docker.outputs.image_tag }}
+
+      - name: E2E scenario (two runs, shared volume)
         run: |
-          echo "Deploying ${{ github.sha }} to staging..."
-          echo "Artifact contents:"
-          ls -la ./dist
-          echo "Deployment finished successfully."
+          set -e
+          IMG="${{ env.IMAGE_NAME }}:${{ needs.docker.outputs.image_tag }}"
+          VOL="e2e-data-$$"
+          docker volume create "$VOL"
+
+          # Run 1: register + create link + exit
+          printf '2\ne2euser\ne2epass\n2\nhttps://example.com\n5\n0\n' | \
+            docker run --rm -i -v "$VOL:/app/data" \
+              -e LINK_TTL=180 -e FILE_LINK=/app/data/link.json -e FILE_USER=/app/data/user.json \
+              "$IMG" > e2e-run1.txt
+
+          cat e2e-run1.txt
+          grep -q "ГЛАВНОЕ МЕНЮ" e2e-run1.txt
+          grep -q "Ссылка успешно создана" e2e-run1.txt
+
+          CODE=$(grep -oE 'clck\.ru/[A-Za-z0-9]+' e2e-run1.txt | head -n1 | cut -d/ -f2)
+          echo "Extracted code: $CODE"
+          test -n "$CODE"
+
+          # Run 2: login + redirect by code + exit
+          printf '1\ne2euser\ne2epass\n3\nclck.ru/%s\n0\n' "$CODE" | \
+            docker run --rm -i -v "$VOL:/app/data" \
+              -e LINK_TTL=180 -e FILE_LINK=/app/data/link.json -e FILE_USER=/app/data/user.json \
+              "$IMG" > e2e-run2.txt
+
+          cat e2e-run2.txt
+          grep -q "example.com" e2e-run2.txt
+
+          docker volume rm "$VOL"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-output
+          path: |
+            e2e-run1.txt
+            e2e-run2.txt
+
+  # ================= DEPLOY =================
+  deploy:
+    name: Deploy via Ansible
+    needs: [docker, e2e]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ansible
+        run: |
+          python3 -m pip install --user ansible
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p 22 -H ${{ secrets.SERVER_HOST }} >> ~/.ssh/known_hosts
+
+      - name: Run Ansible playbook
+        env:
+          ANSIBLE_HOST_KEY_CHECKING: "False"
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          ansible-playbook -i ansible/inventory.ini ansible/playbook.yml \
+            -e "ansible_host=${{ secrets.SERVER_HOST }}" \
+            -e "ansible_port=22" \
+            -e "ansible_user=${{ secrets.SERVER_USER }}" \
+            -e "github_repository_owner=${{ github.repository_owner }}" \
+            -e "image_tag=${{ needs.docker.outputs.image_tag }}" \
+            -e "ghcr_username=${GHCR_USERNAME}" \
+            -e "ghcr_token=${GHCR_PULL_TOKEN}"
